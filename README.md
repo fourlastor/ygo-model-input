@@ -21,8 +21,10 @@ Two crates, in the order a decision goes through them:
     takes it. Shuffling the hand and cancelling a selection are never
     offered, nor is a command of the Main or the Battle Phase, or an
     activation at a chain window, that the seat gave at the same position
-    earlier in the turn, which brought it back there. Passing a chain window
-    always is.
+    earlier in the turn, which brought it back there, nor the activation of
+    a monster's effect while it is face-up on the field with its effects
+    negated, where the seat may decline it. Passing a chain window always
+    is.
 - **`input/` (`ygo-model-input`)** turns a view into arrays.
   - `view`: the `View` itself.
   - `features`: what is printed on a card, from its row of the card database.
@@ -103,6 +105,11 @@ not trained on.
   script decides what a question offers and what an answer is called, and
   both are in the input.
 - The `ygo-policies` of its training: what a seat may see is decided there.
+- The status of the cards on the field, which the engine gives when the
+  field is asked for with `QUERY_STATUS` (as
+  `ygo_policies_ocgcore::wire::query::RECOMMENDED` asks; EDOPro's server
+  sends it too). Without it no monster is known to have its effects
+  negated, and its activation is offered where training would not offer it.
 - This repository at the revision of its training. The numbers a view names
   locations, positions, phases, hints and kinds by (`seat/src/view.rs`) are
   what the network's embeddings are indexed by, and the arrays are its input

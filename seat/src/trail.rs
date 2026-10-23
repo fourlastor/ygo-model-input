@@ -10,7 +10,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
-use ygo_policies::model::{Choice, ChoiceKind, Decision, DecisionKind, Member, Observation};
+use ygo_policies::model::{Choice, ChoiceKind, Decision, DecisionKind, Location, Member, Observation};
 
 use crate::Options;
 use crate::view::{self, Past, View};
@@ -64,6 +64,16 @@ impl Default for Trail {
     }
 }
 
+/// An activation of the effect of a monster face-up on the field whose
+/// effects are negated.
+fn negated(observation: &Observation, choice: &Choice) -> bool {
+    choice.kind == ChoiceKind::Activate
+        && choice.card.is_some_and(|member| {
+            member.at.location == Location::MonsterZone
+                && observation.cards.iter().any(|card| card.at == member.at && card.negated)
+        })
+}
+
 /// Where a seat stands: what it is shown of the duel and the question it is
 /// asked, but not its own earlier answers nor what happened since it last
 /// answered.
@@ -115,6 +125,14 @@ impl Trail {
     /// again.  Passing a chain window is never what brings the seat back,
     /// and it is always offered; where every command or activation was given
     /// there already, all of them stay.
+    ///
+    /// Nor is a monster face-up on the field offered the activation of its
+    /// effect while its effects are negated, as the engine tells of it
+    /// (`CardView::negated`), but where the seat must answer: the engine
+    /// lets it activate, and the effect does nothing as it resolves.
+    /// Destructotron did so under Fiendish Chain, again and again, Brain
+    /// Research Lab paying its cost with a Psychic Counter each time, so that
+    /// no activation came back to the same position.
     pub fn offered(&mut self, observation: &Observation, decision: &Decision, options: &Options) -> Standing {
         let mut standing = standing(decision, options);
         if observation.turn != self.turn {
@@ -128,15 +146,20 @@ impl Trail {
             self.position = None;
             return standing;
         }
-        let here = position(observation, decision);
-        self.position = Some(here);
-        if let Some(given) = self.given.get(&here) {
-            let kept = |index: &usize| !given.contains(index) || matches!(decision.choices[*index].kind, ChoiceKind::Pass);
+        let mut keep = |kept: &dyn Fn(&usize) -> bool| {
             let left: Vec<usize> = standing.open.iter().copied().filter(kept).collect();
             if !left.is_empty() && left.len() < standing.open.len() {
                 standing.real = if options.skip_single { left.len() > 1 } else { !left.is_empty() };
                 standing.open = left;
             }
+        };
+        if !matches!(decision.kind, DecisionKind::Chain { forced: true, .. }) {
+            keep(&|index: &usize| !negated(observation, &decision.choices[*index]));
+        }
+        let here = position(observation, decision);
+        self.position = Some(here);
+        if let Some(given) = self.given.get(&here) {
+            keep(&|index: &usize| !given.contains(index) || matches!(decision.choices[*index].kind, ChoiceKind::Pass));
         }
         standing
     }
@@ -165,7 +188,7 @@ impl Trail {
 
 #[cfg(test)]
 mod tests {
-    use ygo_policies::model::{Choice, ChoiceKind, Decision, DecisionKind, Hint, Observation};
+    use ygo_policies::model::{CardRef, CardView, Choice, ChoiceKind, Decision, DecisionKind, Hint, Observation, Position};
 
     use super::*;
 
@@ -298,6 +321,56 @@ mod tests {
         trail.note(&window, 1);
         // Every activation given there already: all of them stay.
         assert_eq!(trail.offered(&here, &window, &options).open, vec![0, 1]);
+    }
+
+    /// A monster of the seat's face-up in the Monster Zone, its effects
+    /// negated or not, and a choice that activates its effect.
+    fn monster(sequence: u32, negated: bool) -> (CardView, Choice) {
+        let at = CardRef { controller: 0, location: Location::MonsterZone, sequence };
+        let card = CardView {
+            at,
+            code: Some(70095154),
+            position: Position { face_up: true, attack: true },
+            attack: 1200,
+            defense: 1000,
+            level: 4,
+            can_attack: true,
+            battles: 0,
+            counters: 0,
+            coin_effect: None,
+            negated,
+        };
+        let member = Member { at, code: card.code, value: 0, required: false };
+        let choice = Choice { kind: ChoiceKind::Activate, card: Some(member), members: vec![], description: 0, place: None };
+        (card, choice)
+    }
+
+    #[test]
+    fn a_monster_whose_effects_are_negated_is_not_offered_to_activate_them() {
+        let options = Options::default();
+        let mut trail = Trail::default();
+        let (negated, its) = monster(0, true);
+        let (free, other) = monster(1, false);
+        let mut here = observation(3, 8000);
+        here.cards = vec![negated, free];
+        // A Main Phase: the other monster's activation and ending the turn.
+        let end = Choice { kind: ChoiceKind::EndTurn, card: None, members: vec![], description: 0, place: None };
+        let decision = Decision { choices: vec![its.clone(), other.clone(), end], ..main_phase() };
+        let standing = trail.offered(&here, &decision, &options);
+        assert_eq!(standing.open, vec![1, 2]);
+        assert!(standing.real);
+        // A chain window: passing alone, taken as a single answer is.
+        let pass = Choice { kind: ChoiceKind::Pass, card: None, members: vec![], description: 0, place: None };
+        let window = Decision { choices: vec![its.clone(), pass], ..chain_window(false) };
+        let standing = trail.offered(&here, &window, &options);
+        assert_eq!(standing.open, vec![1]);
+        assert!(!standing.real);
+        // A window that must be answered keeps it.
+        let forced = Decision { choices: vec![its.clone(), other], ..chain_window(true) };
+        assert_eq!(trail.offered(&here, &forced, &options).open, vec![0, 1]);
+        // Its effects no longer negated, it is offered again.
+        here.cards[0].negated = false;
+        assert_eq!(trail.offered(&here, &decision, &options).open, vec![0, 1, 2]);
     }
 
     #[test]
