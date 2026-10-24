@@ -125,3 +125,12 @@ and `batch` to that, array for array, so that an input changed by mistake
 fails there (and in the trainer's tests). A change of the input is made here,
 with the vectors written again, and a network trained before the change needs
 the revision before it.
+
+## License
+
+Apache License 2.0 ([LICENSE](LICENSE)). `seat` builds on the crates of
+[ygo-policies](https://github.com/fourlastor/ygo-policies), which link the
+duel engine, a fork of [ygopro-core](https://github.com/fourlastor/ygopro-core)
+licensed under the GNU Affero General Public License v3: anything
+distributed with `seat` built in, and the engine with it, falls under the
+AGPL-3.0. `input` depends on `serde` alone.

@@ -3,6 +3,7 @@ name = "ygo-model-seat"
 description = "A seat of ygo-policies whose decisions a network takes: what it is asked, as a view"
 edition = "2021"
 version = "0.1.0"
+license = "Apache-2.0"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
