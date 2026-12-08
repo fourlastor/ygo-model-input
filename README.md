@@ -27,7 +27,9 @@ Two crates, in the order a decision goes through them:
     is.
 - **`input/` (`ygo-model-input`)** turns a view into arrays.
   - `view`: the `View` itself.
-  - `features`: what is printed on a card, from its row of the card database.
+  - `features`: what is printed on a card, from its row of the card database,
+    and the card a printing prints: an alternate artwork or a reprint under
+    another passcode is read as that card.
   - `pack`: a view as named arrays, and decisions padded into one batch.
 
 What a network makes of the arrays is not here.
@@ -68,8 +70,9 @@ use ygo_model_seat::{Caller, Options, Progress, View};
 use ygo_policies_ocgcore::Seat;
 
 // The rows of the card database's `datas` table:
-// id, type, atk, def, level, race, attribute, setcode.
-let features = Features::from_rows(rows);
+// id, type, atk, def, level, race, attribute, setcode;
+// and each card's words: its `alias` there, its `name` and `desc` in `texts`.
+let features = Features::from_rows(rows).with_printings(words);
 
 let progress = Progress::default();
 let policy = Caller::new(pilot, Options::default(), progress.clone(), move |view: View| {
@@ -110,6 +113,11 @@ not trained on.
   `ygo_policies_ocgcore::wire::query::RECOMMENDED` asks; EDOPro's server
   sends it too). Without it no monster is known to have its effects
   negated, and its activation is offered where training would not offer it.
+- The card database's words (`Features::with_printings`). Without them a
+  card printed again under another passcode is a card of its own, and one no
+  deck of its training played is a card it never saw. A few printings the
+  pool of the networks of gen 1 and 2 plays are read as they are, as those
+  networks learned them (`features::LEARNED_PRINTINGS`), and so are tokens.
 - This repository at the revision of its training. The numbers a view names
   locations, positions, phases, hints and kinds by (`seat/src/view.rs`) are
   what the network's embeddings are indexed by, and the arrays are its input
@@ -124,7 +132,9 @@ its `tools/model_input_vectors.py`, and `input/tests/vectors.rs` holds `pack`
 and `batch` to that, array for array, so that an input changed by mistake
 fails there (and in the trainer's tests). A change of the input is made here,
 with the vectors written again, and a network trained before the change needs
-the revision before it.
+the revision before it. The vectors are packed without the database's words,
+so a printing among them is a card of its own; `input/tests/printings.rs`
+holds what a printing is read as.
 
 ## License
 

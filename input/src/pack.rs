@@ -4,7 +4,9 @@
 //! network reads with this, and so does whatever else seats a checkpoint.
 //! `tests/vectors.rs` holds it to what it made of the decisions of
 //! `vectors/` when the input last changed on purpose.  It adds printed card
-//! data and scales numbers; it decides nothing about what a seat may see.
+//! data, reads a card printed again under another passcode as the card it
+//! prints (`Features::read_as`), and scales numbers; it decides nothing
+//! about what a seat may see.
 
 use std::sync::Arc;
 
@@ -197,7 +199,8 @@ impl Cards {
 
     /// A card of the view, where it lies and as it is now.
     fn put(&mut self, row: usize, card: &view::Card, features: &Features) {
-        self.card[row] = i64::from(card.code);
+        let code = features.read_as(card.code);
+        self.card[row] = i64::from(code);
         self.location[row] = i64::from(card.location);
         self.position[row] = i64::from(card.position);
         self.controller[row] = i64::from(card.controller);
@@ -220,7 +223,7 @@ impl Cards {
         if card.code == 0 {
             return;
         }
-        self.printed(row, card.code, features);
+        self.printed(row, code, features);
         // Current ATK and DEF replace the printed ones.
         self.numeric[row * NUMERIC] = combat_value(i64::from(card.attack));
         self.numeric[row * NUMERIC + 1] = combat_value(i64::from(card.defense));
@@ -237,12 +240,13 @@ impl Cards {
                 }
             }
         }
-        self.card[row] = i64::from(named.code);
+        let code = features.read_as(named.code);
+        self.card[row] = i64::from(code);
         self.location[row] = i64::from(named.location);
         self.position[row] = i64::from(named.position);
         self.controller[row] = i64::from(named.controller);
         if named.code != 0 {
-            self.printed(row, named.code, features);
+            self.printed(row, code, features);
             self.status[row * STATUS] = 1.0;
         }
     }
@@ -420,7 +424,7 @@ pub fn pack(view: &View, features: &Features) -> Result<Packed> {
     let mut history_kind = vec![0i64; past];
     let mut history_scalars = vec![0f32; past * HISTORY_SCALARS];
     for (row, answer) in history.iter().enumerate() {
-        history_card[row] = i64::from(answer.code);
+        history_card[row] = i64::from(features.read_as(answer.code));
         history_location[row] = i64::from(answer.location);
         history_kind[row] = i64::from(answer.kind);
         history_scalars[row * HISTORY_SCALARS] = effect_index(answer.description);
