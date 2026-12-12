@@ -32,7 +32,9 @@ pub fn standing(decision: &Decision, options: &Options) -> Standing {
     Standing { real: !placement && enough, open, placement }
 }
 
-/// A seat's own trail through a duel.
+/// A seat's own trail through a duel.  A copy goes on as the trail would:
+/// a search that goes back to a decision takes the trail back with it.
+#[derive(Clone)]
 pub struct Trail {
     /// The seat's own earlier answers, oldest first.
     history: VecDeque<Past>,
