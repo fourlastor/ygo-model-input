@@ -31,7 +31,9 @@ pub use crate::view::View;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Options {
-    /// The zone a card goes to is the pilot's choice.
+    /// The zone a card goes to is the pilot's choice.  A network told all a
+    /// player can tell ([`account`]) is asked for none whatever is said here:
+    /// its seat draws them ([`Caller::alone`]).
     pub delegate_placement: bool,
     /// A decision with a single answer takes it.
     pub skip_single: bool,

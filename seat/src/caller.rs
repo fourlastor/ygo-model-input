@@ -151,9 +151,10 @@ impl<A: FnMut(View) -> Option<usize> + Send> Caller<A> {
 
     /// The policy of a seat with no pilot beside it: that of a network told
     /// all a player can tell ([`Progress::full`]), which draws the zones its
-    /// cards go to ([`Trail::zone`]).
+    /// cards go to ([`Trail::zone`]) whatever `options` say of them.
     pub fn alone(options: Options, progress: Progress, ask: A) -> Self {
-        Caller { pilot: None, options, progress, ask }
+        let delegate_placement = options.delegate_placement || progress.shared().full.is_some();
+        Caller { pilot: None, options: Options { delegate_placement, ..options }, progress, ask }
     }
 }
 
@@ -210,5 +211,33 @@ impl<A: FnMut(View) -> Option<usize> + Send> Policy for Caller<A> {
         }
         shared.step += 1;
         choice
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ygo_policies::cards::MemoryCards;
+
+    use super::*;
+    use crate::trail::tests::{observation, placement};
+
+    #[test]
+    fn a_seat_that_draws_its_zones_is_asked_for_none() {
+        let asks = |progress: Progress| {
+            let (mut asked, options) = (0, Options { delegate_placement: false, ..Options::default() });
+            let mut caller = Caller::alone(options, progress, |_| {
+                asked += 1;
+                Some(4)
+            });
+            let zones: Vec<usize> = (0..50).map(|life| caller.choose(&observation(3, life), &placement())).collect();
+            drop(caller);
+            (asked, zones)
+        };
+        let (asked, zones) = asks(Progress::full(Arc::new(MemoryCards::default())));
+        assert_eq!(asked, 0);
+        assert!((0..5).all(|zone| zones.contains(&zone)), "{zones:?}");
+        // Any other network that answers alone is asked for them, where its
+        // options say so.
+        assert_eq!(asks(Progress::default()), (50, vec![4; 50]));
     }
 }

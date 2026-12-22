@@ -199,12 +199,12 @@ impl Trail {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ygo_policies::model::{CardRef, CardView, Choice, ChoiceKind, Decision, DecisionKind, Hint, Observation, Position};
 
     use super::*;
 
-    fn observation(turn: u32, life: i32) -> Observation {
+    pub(crate) fn observation(turn: u32, life: i32) -> Observation {
         Observation {
             me: 0,
             turn,
@@ -386,7 +386,7 @@ mod tests {
     }
 
     /// A card to place, in any of five zones.
-    fn placement() -> Decision {
+    pub(crate) fn placement() -> Decision {
         let choice = Choice { kind: ChoiceKind::Place, card: None, members: vec![], description: 0, place: None };
         Decision { kind: DecisionKind::Place, choices: vec![choice; 5], ..main_phase() }
     }
