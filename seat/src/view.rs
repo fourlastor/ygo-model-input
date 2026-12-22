@@ -8,10 +8,13 @@
 //! trained network's embeddings are indexed by, and none of them may move.
 
 use ygo_policies::model::{
-    CardRef, Choice, ChoiceKind, Coin, Decision, DecisionKind, Hint, Location, Member, Observation, Phase, Position,
+    CardRef, CardView, Choice, ChoiceKind, Coin, Decision, DecisionKind, Hint, Location, Member, Observation, Phase,
+    Position,
 };
 
-pub use ygo_model_input::view::{Card, Happening, Link, Named, Offered, Past, Question, View};
+pub use ygo_model_input::view::{
+    came, declares, note, Card, Facts, Happening, Link, Named, Note, Offered, Past, Question, Told, View,
+};
 
 pub fn location(location: Location) -> u8 {
     match location {
@@ -252,13 +255,26 @@ pub fn named_now(observation: &Observation, member: &Member) -> Named {
 /// What `observation` and `decision` show, for the seat `observation.me`.
 /// `open` are the choices to offer (see [`open_choices`]).
 pub fn view(observation: &Observation, decision: &Decision, open: &[usize]) -> View {
+    view_with(observation, &[], decision, open)
+}
+
+/// The same with `materials`, the cards under the monsters of the field
+/// (`Projection::materials`), after the cards of the observation.  An answer
+/// that names one names it there.
+pub fn view_with(observation: &Observation, materials: &[CardView], decision: &Decision, open: &[usize]) -> View {
     let me = observation.me;
     let relative = |player: u8| u8::from(player != me);
     let place = |at: CardRef| observation.cards.iter().position(|card| card.at == at).map_or(-1, |index| index as i32);
+    // Of the cards under one monster, all at one place, the one of that name.
+    let under = |member: &Member| {
+        let found = materials.iter().position(|card| card.at == member.at && card.code == member.code);
+        found.map_or(-1, |index| (observation.cards.len() + index) as i32)
+    };
     let on_field = |location: Location| matches!(location, Location::MonsterZone | Location::SpellTrapZone);
     let mut cards: Vec<Card> = observation
         .cards
         .iter()
+        .chain(materials)
         .map(|card| Card {
             controller: relative(card.at.controller),
             location: location(card.at.location),
@@ -304,7 +320,7 @@ pub fn view(observation: &Observation, decision: &Decision, open: &[usize]) -> V
         }
     }
     let named = |member: &Member| {
-        let index = place(member.at);
+        let index = if member.at.location == Location::Overlay { under(member) } else { place(member.at) };
         Named {
             card: index,
             code: member.code.unwrap_or(0),
@@ -379,6 +395,7 @@ pub fn view(observation: &Observation, decision: &Decision, open: &[usize]) -> V
         pilot: None,
         chosen: None,
         history: Vec::new(),
+        told: None,
         cards,
     }
 }

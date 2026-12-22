@@ -4,6 +4,8 @@
 //!   makes arrays of;
 //! * [`trail`]: what a seat keeps of its own play, and which decisions are
 //!   a network's to take;
+//! * [`account`]: what a player can tell of the duel beyond what lies on the
+//!   table, for a network trained on it;
 //! * [`caller`]: the seat's policy, which hands those decisions to whatever
 //!   answers them.
 //!
@@ -14,10 +16,13 @@
 
 use serde::Deserialize;
 
+pub mod account;
 pub mod caller;
+mod digest;
 pub mod trail;
 pub mod view;
 
+pub use crate::account::Account;
 pub use crate::caller::{Caller, Progress};
 pub use crate::trail::{standing, Standing, Trail};
 pub use crate::view::View;

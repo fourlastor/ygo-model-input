@@ -15,6 +15,12 @@ Two crates, in the order a decision goes through them:
   - `trail`: what a seat keeps of its own play (its earlier answers, the card
     of the command a selection follows from), and which decisions are a
     network's to take.
+  - `account`: what a player can tell of the duel beyond what lies on the
+    table, kept from the messages the seat is given and nothing else: when a
+    card was Set or Summoned, what was activated this turn, what a card is
+    attached to, the words and the turns on it, whose it is, which of the
+    seat's own cards the other player has seen. Only a network trained on it
+    is shown it.
   - `caller`: a `Policy` that hands those decisions to a closure. What a
     network is not asked is answered as in training: the deck's pilot
     chooses the zone a card goes to, and a decision with a single answer
@@ -24,13 +30,16 @@ Two crates, in the order a decision goes through them:
     earlier in the turn, which brought it back there, nor the activation of
     a monster's effect while it is face-up on the field with its effects
     negated, where the seat may decline it. Passing a chain window always
-    is.
+    is. A seat can also have no pilot: it then draws the zone a card goes to
+    itself, each as likely as the others.
 - **`input/` (`ygo-model-input`)** turns a view into arrays.
   - `view`: the `View` itself.
   - `features`: what is printed on a card, from its row of the card database,
     and the card a printing prints: an alternate artwork or a reprint under
     another passcode is read as that card.
-  - `pack`: a view as named arrays, and decisions padded into one batch.
+  - `pack`: a view as named arrays, and decisions padded into one batch. A
+    view with what else a player can tell (`View::told`) is packed in arrays
+    of its own order, each card given once and named elsewhere by its place.
 
 What a network makes of the arrays is not here.
 
@@ -96,6 +105,21 @@ if let Some(response) = seat.feed(&message)? {
 `pilot` is the policy of the seat's deck (`ygo_policies::registry`). A new
 duel is a new seat and `progress.restart()`.
 
+A network trained on all a player can tell is seated with a progress that
+keeps the seat's account, a caller with no pilot, and a seat that keeps the
+cards it was shown:
+
+```rust
+let progress = Progress::full(database.clone());
+let policy = Caller::alone(Options::default(), progress.clone(), ask);
+let mut seat = Seat::new(Box::new(policy), database, None).keeping();
+```
+
+`progress.received` is then told each message before the seat is fed it, and
+the duel forwards what a card is now with each refresh of the field, as
+EDOPro's server does (`ygo_policies_ocgcore::wire::query::CURRENT`). Without an
+answer from the closure the first choice stands in.
+
 `progress.received` reads two things from the messages that a duel's runner
 would know: that a selection begins, and that the other seat was asked one,
 which a table that speaks EDOPro's protocol tells a client with
@@ -122,19 +146,27 @@ not trained on.
   locations, positions, phases, hints and kinds by (`seat/src/view.rs`) are
   what the network's embeddings are indexed by, and the arrays are its input
   layer.
+- What it was shown of the duel: what a pilot is, what a seat keeps of the
+  other player's cards (`Seat::keeping`), or all a player can tell
+  (`View::told`). A network is given the one it was trained on, and its
+  checkpoint should say which. The arrays of the first two are the same, and
+  those of the third are others: a batch may hold decisions of both kinds,
+  each 0 in the arrays that are not its own.
 
 ## Changing it
 
 The input is defined here: the trainer builds every array its network reads
 with these crates and has no packing of its own. `input/vectors/decisions.json`
-holds what they make of some 130 decisions of the trainer's duels, written by
-its `tools/model_input_vectors.py`, and `input/tests/vectors.rs` holds `pack`
-and `batch` to that, array for array, so that an input changed by mistake
-fails there (and in the trainer's tests). A change of the input is made here,
-with the vectors written again, and a network trained before the change needs
-the revision before it. The vectors are packed without the database's words,
-so a printing among them is a card of its own; `input/tests/printings.rs`
-holds what a printing is read as.
+holds what they make of some 130 decisions of the trainer's duels, and
+`input/vectors/told.json` of some 60 with what else a player can tell, both
+written by its `tools/model_input_vectors.py`. `input/tests/vectors.rs` holds
+`pack` and `batch` to them, array for array, so that an input changed by
+mistake fails there (and in the trainer's tests). A change of the input is made
+here, with the vectors written again, and a network trained before the change
+needs the revision before it. What is added for some networks alone leaves the
+arrays of the others as they are, and `decisions.json` with them. The vectors
+are packed without the database's words, so a printing among them is a card of
+its own; `input/tests/printings.rs` holds what a printing is read as.
 
 ## License
 

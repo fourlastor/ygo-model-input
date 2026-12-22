@@ -8,10 +8,11 @@
 //! prints (`Features::read_as`), and scales numbers; it decides nothing
 //! about what a seat may see.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::features::{combat_value, Features, CATEGORIES, NUMERIC};
-use crate::view::{self, View};
+use crate::features::{self, combat_value, Features, CATEGORIES, NUMERIC};
+use crate::view::{self, came, declares, note, Told, View};
 use crate::Result;
 
 /// Cards a seat can be shown at once.
@@ -25,6 +26,31 @@ pub const CONTEXT: usize = 7;
 pub const SCALARS: usize = 24;
 pub const ACTION_SCALARS: usize = 8;
 pub const HISTORY_SCALARS: usize = 2;
+
+/// What else a player can tell ([`Told`]) is packed only where a view holds
+/// it, in arrays of its own after the others.  Such a decision gives each card
+/// once: in place of the arrays of a card that its question or an answer
+/// names it has the card's place, a row of the state's cards counted from 1
+/// or, of one known by its code alone, a row of the `named` cards counted
+/// from 1 below zero, and 0 for none.  Of each of the state's cards:
+pub const FACTS: usize = 18;
+pub const MAX_NOTES: usize = 32;
+pub const NOTE_SCALARS: usize = 6;
+pub const TOLD_SCALARS: usize = 5;
+/// The effects of a card a description may name: 0 for none, then by their
+/// place among the card's strings, the last for the sixteenth and any after.
+pub const EFFECTS: usize = 17;
+/// What tells an option or a declaration from another where no card's string
+/// does: 0 for nothing, then the engine's own strings by their number, the
+/// races and the attributes by their bits, and numbers.
+pub const OPTIONS: usize = (1 + STRINGS + RACES + ATTRIBUTES + NUMBERS) as usize;
+const STRINGS: u64 = 2048;
+const RACES: u64 = 64;
+const ATTRIBUTES: u64 = 32;
+const NUMBERS: u64 = 128;
+/// Numbers up to this one have a place of their own; those above, Life
+/// Points for the most part, one for each hundred.
+const SMALL_NUMBERS: u64 = 40;
 
 /// A description names a card's effect as the card's code shifted past its
 /// index among that card's effects.
@@ -42,6 +68,31 @@ fn names_an_effect(description: u64) -> f32 {
     }
 }
 
+/// The effect a description names, of [`EFFECTS`].
+fn effect(description: u64) -> i64 {
+    if description >> EFFECT_INDEX_BITS == 0 {
+        return 0;
+    }
+    1 + (description & ((1 << EFFECT_INDEX_BITS) - 1)).min(EFFECTS as u64 - 2) as i64
+}
+
+/// What `value` is as one of `declares`, or a description that names no
+/// card: of [`OPTIONS`].
+fn option(declared: u8, value: u64) -> i64 {
+    let bit = |most: u64| u64::from(value.trailing_zeros()).min(most - 1);
+    let place = match declared {
+        declares::RACE => 1 + STRINGS + bit(RACES),
+        declares::ATTRIBUTE => 1 + STRINGS + RACES + bit(ATTRIBUTES),
+        declares::NUMBER => {
+            let number = if value > SMALL_NUMBERS { SMALL_NUMBERS + value / 100 } else { value };
+            1 + STRINGS + RACES + ATTRIBUTES + number.min(NUMBERS - 1)
+        }
+        _ if value == 0 || value >> EFFECT_INDEX_BITS != 0 => 0,
+        _ => 1 + value.min(STRINGS - 1),
+    };
+    place as i64
+}
+
 fn flag(on: bool) -> f32 {
     if on {
         1.0
@@ -55,6 +106,10 @@ fn flag(on: bool) -> f32 {
 fn capped(value: u64, most: u64) -> f32 {
     (value.min(most) as f64 / most as f64) as f32
 }
+
+/// The location, as a view numbers them, of a card under a monster: the one
+/// the arrays tell from the others.
+const UNDER: u8 = 8;
 
 /// The numbers of an array.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,6 +220,14 @@ struct Reference {
     position: u8,
 }
 
+impl Reference {
+    /// The row of the card among `cards`, the view's, where it is one of them.
+    fn row(&self, cards: &[view::Card]) -> Option<usize> {
+        let index = usize::try_from(self.card).ok()?;
+        (cards.get(index)?.code == self.code).then_some(index)
+    }
+}
+
 impl From<&view::Named> for Reference {
     fn from(named: &view::Named) -> Self {
         Reference {
@@ -229,17 +292,34 @@ impl Cards {
         self.numeric[row * NUMERIC + 1] = combat_value(i64::from(card.defense));
     }
 
+    /// What a card is now, where an effect made it something else than is
+    /// printed on it: whether one did.
+    fn put_current(&mut self, row: usize, facts: &view::Facts) -> bool {
+        if facts.kind == 0 || self.card[row] == 0 {
+            return false;
+        }
+        let race = i64::try_from(facts.race).unwrap_or(0);
+        let now = features::row(i64::from(facts.kind), 0, 0, 0, race, i64::from(facts.attribute), 0);
+        let kind = &mut self.categories[row * CATEGORIES..][features::KIND];
+        let flags = &mut self.numeric[row * NUMERIC..][features::KIND_FLAGS];
+        let (kind_now, flags_now) = (&now.categories[features::KIND], &now.numeric[features::KIND_FLAGS]);
+        let changed = kind != kind_now || flags != flags_now;
+        kind.copy_from_slice(kind_now);
+        flags.copy_from_slice(flags_now);
+        changed
+    }
+
     /// A named card: the card of the view when it is one of those, else what
     /// its code alone says.
     fn put_named(&mut self, row: usize, named: &Reference, cards: &[view::Card], features: &Features) {
-        if named.card >= 0 {
-            if let Some(card) = cards.get(named.card as usize) {
-                if card.code == named.code {
-                    self.put(row, card, features);
-                    return;
-                }
-            }
+        match named.row(cards) {
+            Some(index) => self.put(row, &cards[index], features),
+            None => self.put_code(row, named, features),
         }
+    }
+
+    /// A card known by its code alone.
+    fn put_code(&mut self, row: usize, named: &Reference, features: &Features) {
         let code = features.read_as(named.code);
         self.card[row] = i64::from(code);
         self.location[row] = i64::from(named.location);
@@ -265,6 +345,79 @@ impl Cards {
     }
 }
 
+/// The cards a view's question and answers name.
+struct Named<'a> {
+    cards: &'a [view::Card],
+    features: &'a Features,
+    /// Those that are none of the view's cards, each once, and the row of
+    /// each, counted from 1.
+    alone: Vec<Reference>,
+    rows: HashMap<(u32, u8, u8, u8), i64>,
+}
+
+impl<'a> Named<'a> {
+    fn new(cards: &'a [view::Card], features: &'a Features) -> Named<'a> {
+        Named { cards, features, alone: Vec::new(), rows: HashMap::new() }
+    }
+
+    /// Where a card is: its row among the view's, counted from 1, or below
+    /// zero its row among those known by their code alone.
+    fn place(&mut self, named: Reference) -> i64 {
+        if let Some(index) = named.row(self.cards) {
+            return index as i64 + 1;
+        }
+        let next = self.alone.len() as i64 + 1;
+        let row = *self.rows.entry((named.code, named.controller, named.location, named.position)).or_insert(next);
+        if row == next {
+            self.alone.push(named);
+        }
+        -row
+    }
+
+    /// The cards known by their code alone, and how many they are.
+    fn packed(self, into: &mut Vec<(String, Arc<Array>)>) {
+        let mut rows = Cards::new(self.alone.len().max(1));
+        for (row, named) in self.alone.iter().enumerate() {
+            rows.put_code(row, named, self.features);
+        }
+        let count = rows.count;
+        rows.named("named_", &[count], into);
+        into.push(("named_length".to_owned(), Array::scalar(self.alone.len() as i64)));
+    }
+}
+
+/// Slots of cards the question or its answers name: each card as it lies, or
+/// its place where the view holds what else a player can tell.
+enum Slots {
+    Cards(Cards),
+    Places(Vec<i64>),
+}
+
+impl Slots {
+    fn new(count: usize, told: bool) -> Slots {
+        if told {
+            Slots::Places(vec![0; count])
+        } else {
+            Slots::Cards(Cards::new(count))
+        }
+    }
+
+    fn put(&mut self, slot: usize, card: Reference, named: &mut Named) {
+        match self {
+            Slots::Cards(rows) => rows.put_named(slot, &card, named.cards, named.features),
+            Slots::Places(places) => places[slot] = named.place(card),
+        }
+    }
+
+    /// The seven arrays of the cards, or the one of their places.
+    fn named(self, prefix: &'static str, shape: &[usize], into: &mut Vec<(String, Arc<Array>)>) {
+        match self {
+            Slots::Cards(rows) => rows.named(prefix, shape, into),
+            Slots::Places(places) => into.push((format!("{prefix}place"), Array::new(shape, Data::I64(places)))),
+        }
+    }
+}
+
 /// One decision: its arrays by name, in a fixed order.
 #[derive(Clone, Debug, Default)]
 pub struct Packed {
@@ -272,26 +425,32 @@ pub struct Packed {
 }
 
 impl Packed {
-    /// Where the array `name` lies: the same place in every decision.
-    fn place(&self, name: &str) -> usize {
-        self.arrays.iter().position(|(key, _)| key == name).expect("every decision has every array")
-    }
-
     fn at(&self, place: usize) -> &Array {
         &self.arrays[place].1
+    }
+
+    /// Whether the decision holds what else a player can tell; none where it
+    /// is not whole.
+    fn told(&self) -> Option<bool> {
+        match self.arrays.last()?.0.as_str() {
+            "history_length" => Some(false),
+            "note_length" => Some(true),
+            _ => None,
+        }
     }
 }
 
 /// The cards the decision is about, each in its slot.
-fn context(view: &View, cards: &[view::Card], features: &Features, into: &mut Vec<(String, Arc<Array>)>) {
-    let mut rows = Cards::new(CONTEXT);
+fn context(view: &View, named: &mut Named, into: &mut Vec<(String, Arc<Array>)>) {
+    let cards = named.cards;
+    let mut rows = Slots::new(CONTEXT, view.told.is_some());
     let mut mask = vec![0u8; CONTEXT];
-    let mut put = |slot: usize, named: Option<Reference>| {
-        let Some(named) = named else { return };
-        if named.card < 0 && named.code == 0 {
+    let mut put = |slot: usize, card: Option<Reference>| {
+        let Some(card) = card else { return };
+        if card.card < 0 && card.code == 0 {
             return;
         }
-        rows.put_named(slot, &named, cards, features);
+        rows.put(slot, card, named);
         mask[slot] = 1;
     };
     let flagged = |flag: fn(&view::Card) -> bool| {
@@ -327,19 +486,117 @@ fn context(view: &View, cards: &[view::Card], features: &Features, into: &mut Ve
             position: 0,
         }),
     );
-    let subject = view.question.subject;
+    // A question that names no card may be asked in a card's own words.
+    let asking = view.told.as_ref().map_or(0, |told| (told.words >> EFFECT_INDEX_BITS) as u32);
+    let subject = if view.question.subject != 0 { view.question.subject } else { asking };
     put(5, (subject != 0).then_some(Reference { card: -1, code: subject, controller: 0, location: 0, position: 0 }));
     put(6, view.acting.as_ref().map(Reference::from));
     rows.named("context_", &[CONTEXT], into);
     into.push(("context_mask".to_owned(), Array::new(&[CONTEXT], Data::Bool(mask))));
 }
 
+/// What a player can tell of each of the state's cards, the numbers of its
+/// row among `rows`; and of each that lies under another or holds to it, its
+/// row and the other's, counted from 1.
+fn facts(cards: &[view::Card], told: &Told, changed: &[bool], into: &mut Vec<(String, Arc<Array>)>) {
+    let rows = changed.len();
+    let mut numbers = vec![0f32; rows * FACTS];
+    let (mut holding, mut hosts) = (Vec::new(), Vec::new());
+    // The cards under each, and those equipped or holding to it.
+    let mut held = vec![[0u64; 2]; rows];
+    let host = |facts: &view::Facts| usize::try_from(facts.holds).ok().filter(|host| *host < cards.len());
+    for (row, (card, facts)) in cards.iter().zip(&told.cards).enumerate() {
+        if let Some(host) = host(facts) {
+            holding.push(row as i64 + 1);
+            hosts.push(host as i64 + 1);
+            held[host][usize::from(card.location != UNDER)] += 1;
+        }
+    }
+    for (row, (facts, [under, attached])) in told.cards.iter().zip(&held).enumerate().take(cards.len()) {
+        numbers[row * FACTS..(row + 1) * FACTS].copy_from_slice(&[
+            flag(facts.turns == 0),
+            capped(facts.turns.max(0) as u64, 8),
+            flag(facts.came == came::SET),
+            flag(facts.came == came::NORMAL_SUMMONED),
+            flag(facts.came == came::SPECIAL_SUMMONED),
+            flag(facts.came == came::FLIP_SUMMONED),
+            flag(facts.summoned),
+            flag(facts.turned),
+            flag(facts.negated),
+            capped(*under, 5),
+            capped(*attached, 3),
+            flag(host(facts).is_some()),
+            capped(u64::from(facts.used), 3),
+            flag(facts.foreign),
+            flag(facts.seen),
+            flag(changed[row]),
+            capped(u64::from(facts.words), 3),
+            capped(u64::from(facts.count), 5),
+        ]);
+    }
+    into.push(("state_fact".to_owned(), Array::new(&[rows, FACTS], Data::F32(numbers))));
+    for (name, mut column) in [("hold_card", holding), ("hold_host", hosts)] {
+        column.resize(column.len().max(1), 0);
+        into.push((name.to_owned(), Array::new(&[column.len()], Data::I64(column))));
+    }
+}
+
+/// What a player keeps in mind, one row a note.
+fn notes(told: &Told, features: &Features, into: &mut Vec<(String, Arc<Array>)>) {
+    let kept = &told.notes[told.notes.len().saturating_sub(MAX_NOTES)..];
+    let count = kept.len().max(1);
+    let mut whole = [(); 6].map(|_| vec![0i64; count]);
+    let mut scalars = vec![0f32; count * NOTE_SCALARS];
+    for (row, told) in kept.iter().enumerate() {
+        let declared = match told.kind {
+            note::RACE | note::DECLARED_RACE => option(declares::RACE, told.value),
+            note::ATTRIBUTE | note::DECLARED_ATTRIBUTE => option(declares::ATTRIBUTE, told.value),
+            note::NUMBER | note::DECLARED_NUMBER | note::TURNS | note::ROLLED => option(declares::NUMBER, told.value),
+            _ => option(declares::NOTHING, told.description),
+        };
+        let numbers = [
+            i64::from(told.kind),
+            i64::from(told.controller),
+            i64::from(features.read_as(told.code)),
+            i64::from(told.location),
+            effect(told.description),
+            declared,
+        ];
+        for (column, number) in whole.iter_mut().zip(numbers) {
+            column[row] = number;
+        }
+        // Races and attributes are told by their bits, not by how large they are.
+        let number = matches!(told.kind, note::NUMBER | note::DECLARED_NUMBER | note::TURNS | note::ROLLED);
+        let value = if number { told.value } else { 0 };
+        scalars[row * NOTE_SCALARS..(row + 1) * NOTE_SCALARS].copy_from_slice(&[
+            flag(told.link != 0),
+            if told.link == 0 { 0.0 } else { (1.0 / f64::from(told.link)) as f32 },
+            flag(told.negated),
+            capped(value, 16),
+            capped(value, 8000),
+            capped((kept.len() - 1 - row) as u64, MAX_NOTES as u64),
+        ]);
+    }
+    let names = ["note_kind", "note_controller", "note_card", "note_location", "note_effect", "note_option"];
+    for (name, column) in names.into_iter().zip(whole) {
+        into.push((name.to_owned(), Array::new(&[count], Data::I64(column))));
+    }
+    into.push(("note_scalars".to_owned(), Array::new(&[count, NOTE_SCALARS], Data::F32(scalars))));
+    into.push(("note_length".to_owned(), Array::scalar(kept.len() as i64)));
+}
+
 /// The arrays of one decision.
 pub fn pack(view: &View, features: &Features) -> Result<Packed> {
     let cards = &view.cards[..view.cards.len().min(MAX_CARDS)];
+    let told = view.told.as_ref();
+    let mut named = Named::new(cards, features);
     let mut state = Cards::new(cards.len().max(1));
+    let mut changed = vec![false; state.count];
     for (row, card) in cards.iter().enumerate() {
         state.put(row, card, features);
+        if let Some(facts) = told.and_then(|told| told.cards.get(row)) {
+            changed[row] = state.put_current(row, facts);
+        }
     }
 
     let question = &view.question;
@@ -384,19 +641,19 @@ pub fn pack(view: &View, features: &Features) -> Result<Packed> {
     }
     let count = choices.len();
     let width = choices.iter().map(|choice| choice.members.len()).max().unwrap_or(0).clamp(1, MAX_ACTION_MEMBERS);
-    let mut actions = Cards::new(count);
+    let mut actions = Slots::new(count, told.is_some());
     let mut action_kind = vec![0i64; count];
     let mut action_scalars = vec![0f32; count * ACTION_SCALARS];
-    let mut members = Cards::new(count * width);
+    let mut members = Slots::new(count * width, told.is_some());
     let mut member_value = vec![0i64; count * width];
     let mut member_order = vec![0f32; count * width];
     let mut member_mask = vec![0u8; count * width];
     for (row, choice) in choices.iter().enumerate() {
         action_kind[row] = i64::from(choice.kind);
         let mut value = 0i64;
-        if let Some(named) = &choice.card {
-            actions.put_named(row, &Reference::from(named), cards, features);
-            value = named.value;
+        if let Some(card) = &choice.card {
+            actions.put(row, Reference::from(card), &mut named);
+            value = card.value;
         }
         action_scalars[row * ACTION_SCALARS..(row + 1) * ACTION_SCALARS].copy_from_slice(&[
             flag(choice.card.is_some()),
@@ -410,7 +667,7 @@ pub fn pack(view: &View, features: &Features) -> Result<Packed> {
         ]);
         for (column, member) in choice.members.iter().take(MAX_ACTION_MEMBERS).enumerate() {
             let place = row * width + column;
-            members.put_named(place, &Reference::from(member), cards, features);
+            members.put(place, Reference::from(member), &mut named);
             member_value[place] = member.value;
             member_order[place] = (column as f64 / MAX_ACTION_MEMBERS as f64) as f32;
             member_mask[place] = 1;
@@ -431,12 +688,12 @@ pub fn pack(view: &View, features: &Features) -> Result<Packed> {
         history_scalars[row * HISTORY_SCALARS + 1] = 1.0;
     }
 
-    let mut arrays = Vec::with_capacity(48);
+    let mut arrays = Vec::with_capacity(64);
     let mut put = |name: &str, array: Arc<Array>| arrays.push((name.to_owned(), array));
     put("state_length", Array::scalar(cards.len() as i64));
     let rows = state.count;
     state.named("state_", &[rows], &mut arrays);
-    context(view, cards, features, &mut arrays);
+    context(view, &mut named, &mut arrays);
     let mut put = |name: &str, array: Arc<Array>| arrays.push((name.to_owned(), array));
     put("phase", Array::scalar(i64::from(view.phase)));
     put("decision_kind", Array::scalar(i64::from(question.kind)));
@@ -455,6 +712,27 @@ pub fn pack(view: &View, features: &Features) -> Result<Packed> {
     put("history_kind", Array::new(&[past], Data::I64(history_kind)));
     put("history_scalars", Array::new(&[past, HISTORY_SCALARS], Data::F32(history_scalars)));
     put("history_length", Array::scalar(history.len() as i64));
+
+    let Some(told) = told else { return Ok(Packed { arrays }) };
+    facts(cards, told, &changed, &mut arrays);
+    named.packed(&mut arrays);
+    let mut put = |name: &str, array: Arc<Array>| arrays.push((name.to_owned(), array));
+    // The effects of the last two links, and which of its words a card asks in.
+    let link = |position: usize| told.links.len().checked_sub(position).map_or(0, |index| effect(told.links[index]));
+    let asked = [link(1), link(2), 0, 0, 0, effect(told.words), 0];
+    put("context_effect", Array::new(&[CONTEXT], Data::I64(asked.to_vec())));
+    let options = choices.iter().map(|choice| option(told.declares, choice.description)).collect();
+    put("action_option", Array::new(&[count], Data::I64(options)));
+    let sum = u64::try_from(told.sum).unwrap_or(0);
+    let scalars = vec![
+        capped(u64::from(told.activated[0]), 10),
+        capped(u64::from(told.activated[1]), 10),
+        capped(sum, 16),
+        capped(sum, 8000),
+        flag(told.exact),
+    ];
+    put("told_scalars", Array::new(&[TOLD_SCALARS], Data::F32(scalars)));
+    notes(told, features, &mut arrays);
     Ok(Packed { arrays })
 }
 
@@ -464,51 +742,114 @@ pub struct Batch {
     pub arrays: Vec<(String, Array)>,
 }
 
-/// The lists whose length differs from one decision to the next, by the
-/// start of the names of their arrays.
-const LISTS: [&str; 3] = ["state", "action", "history"];
+/// The lists whose length differs from one decision to the next: the start of
+/// the names of their arrays, and one of those.
+const LISTS: [(&str, &str); 6] = [
+    ("state", "state_card"),
+    ("action", "action_kind"),
+    ("history", "history_card"),
+    ("hold", "hold_card"),
+    ("named", "named_card"),
+    ("note", "note_kind"),
+];
 
-/// Pad already packed decisions into one batch.
-pub fn batch(items: &[&Packed]) -> Result<Batch> {
-    let Some(first) = items.first() else {
-        return Err("cannot batch an empty list of decisions".into());
-    };
-    // An array is looked for once and then taken by its place, which is the
-    // same in every decision.
-    let alike = |item: &&Packed| {
-        item.arrays.len() == first.arrays.len() && item.arrays.iter().zip(&first.arrays).all(|(a, b)| a.0 == b.0)
-    };
-    if !items.iter().all(alike) {
-        return Err("the decisions of a batch have the same arrays, in the same order".into());
+/// The lengths a decision tells, and what a batch calls them.
+const LENGTHS: [(&str, &str); 4] = [
+    ("state_length", "state_lengths"),
+    ("history_length", "history_lengths"),
+    ("named_length", "named_lengths"),
+    ("note_length", "note_lengths"),
+];
+
+/// An array of a batch: as one of its decisions has it, and where it lies in
+/// a decision without what else a player can tell and in one with it, the
+/// same place in every one of either.
+struct Column<'a> {
+    name: &'a str,
+    like: &'a Array,
+    places: [Option<usize>; 2],
+}
+
+/// The decisions of a batch, and whether each holds what else a player can
+/// tell.
+struct Items<'a> {
+    items: &'a [&'a Packed],
+    told: Vec<bool>,
+}
+
+impl<'a> Items<'a> {
+    /// The arrays of either kind of decision among them, those of one without
+    /// what else a player can tell first.
+    fn columns(&self) -> Vec<Column<'a>> {
+        let mut columns: Vec<Column> = Vec::new();
+        for told in [false, true] {
+            let Some(first) = self.told.iter().position(|each| *each == told) else { continue };
+            for (place, (name, like)) in self.items[first].arrays.iter().enumerate() {
+                let column = columns.iter().position(|column| column.name == name).unwrap_or_else(|| {
+                    columns.push(Column { name, like, places: [None; 2] });
+                    columns.len() - 1
+                });
+                columns[column].places[usize::from(told)] = Some(place);
+            }
+        }
+        columns
     }
-    let count = items.len();
-    let longest = |name: &str| {
-        let place = first.place(name);
-        items.iter().map(|item| item.at(place).shape[0]).max().unwrap_or(0)
+
+    /// The array `column` of every decision that has it, by its row.
+    fn of<'b>(&'b self, column: &'b Column) -> impl Iterator<Item = (usize, &'a Array)> + 'b {
+        let rows = self.items.iter().zip(&self.told).enumerate();
+        rows.filter_map(|(row, (item, told))| Some((row, item.at(column.places[usize::from(*told)]?))))
+    }
+}
+
+/// Pad already packed decisions into one batch.  Where some hold what else a
+/// player can tell and some do not, as those of networks trained on
+/// different views, the batch has the arrays of both, each 0 for the
+/// decisions that have none of it.
+pub fn batch(items: &[&Packed]) -> Result<Batch> {
+    if items.is_empty() {
+        return Err("cannot batch an empty list of decisions".into());
+    }
+    // An array is looked for once and then taken by its place, which is the
+    // same in every decision of its kind.
+    let mut firsts: [Option<&Packed>; 2] = [None; 2];
+    let mut told = Vec::with_capacity(items.len());
+    for item in items {
+        let kind = item.told();
+        let first = *firsts[usize::from(kind == Some(true))].get_or_insert(item);
+        let alike = item.arrays.len() == first.arrays.len() && item.arrays.iter().zip(&first.arrays).all(|(a, b)| a.0 == b.0);
+        let Some(kind) = kind.filter(|_| alike) else {
+            return Err("the decisions of a batch have the same arrays, in the same order".into());
+        };
+        told.push(kind);
+    }
+    let items = Items { items, told };
+    let columns = items.columns();
+    let column = |name: &str| columns.iter().find(|column| column.name == name);
+    let count = items.told.len();
+    let longest = |name: &str, axis: usize| {
+        column(name).and_then(|column| items.of(column).map(|(_, array)| array.shape[axis]).max()).unwrap_or(0)
     };
-    let widths = [longest("state_card"), longest("action_kind"), longest("history_card")];
-    let member = first.place("action_member_card");
-    let members = items.iter().map(|item| item.at(member).shape[1]).max().unwrap_or(0);
+    let widths = LISTS.map(|(_, name)| longest(name, 0));
+    let actions = longest("action_kind", 0);
+    let members = longest("action_member_mask", 1);
 
     // Pad the first axis of each decision's array to `width`.
-    let padded = |place: usize, width: usize| {
-        let like = first.at(place);
+    let padded = |column: &Column, width: usize| {
+        let like = column.like;
         let stride = like.stride(1);
         let mut data = like.data.zeros(count * width * stride);
-        for (index, item) in items.iter().enumerate() {
-            let value = item.at(place);
+        for (index, value) in items.of(column) {
             data.copy(index * width * stride, &value.data, 0, value.data.len());
         }
         Array { shape: [&[count, width][..], &like.shape[1..]].concat(), data }
     };
     // Pad the action and member axes of each decision's array.
-    let padded_members = |place: usize| {
-        let like = first.at(place);
+    let padded_members = |column: &Column| {
+        let like = column.like;
         let stride = like.stride(2);
-        let actions = widths[1];
         let mut data = like.data.zeros(count * actions * members * stride);
-        for (index, item) in items.iter().enumerate() {
-            let value = item.at(place);
+        for (index, value) in items.of(column) {
             let (rows, columns) = (value.shape[0], value.shape[1]);
             for row in 0..rows {
                 data.copy(
@@ -521,60 +862,59 @@ pub fn batch(items: &[&Packed]) -> Result<Batch> {
         }
         Array { shape: [&[count, actions, members][..], &like.shape[2..]].concat(), data }
     };
-    let stacked = |place: usize| {
-        let like = first.at(place);
+    let stacked = |column: &Column| {
+        let like = column.like;
         let stride = like.data.len();
         let mut data = like.data.zeros(count * stride);
-        for (index, item) in items.iter().enumerate() {
-            data.copy(index * stride, &item.at(place).data, 0, stride);
+        for (index, value) in items.of(column) {
+            data.copy(index * stride, &value.data, 0, stride);
         }
         Array { shape: [&[count][..], &like.shape[..]].concat(), data }
     };
     // One number a decision.
-    let one = |values: Vec<i64>| Array { shape: vec![count], data: Data::I64(values) };
-    let single = |name: &str| {
-        let place = first.place(name);
-        one(items
-            .iter()
-            .map(|item| match &item.at(place).data {
-                Data::I64(values) => values[0],
-                _ => unreachable!("{name} is a whole number"),
-            })
-            .collect())
+    let single = |column: &Column| {
+        let mut numbers = vec![0; count];
+        for (index, value) in items.of(column) {
+            let Data::I64(values) = &value.data else { unreachable!("{} is a whole number", column.name) };
+            numbers[index] = values[0];
+        }
+        Array { shape: vec![count], data: Data::I64(numbers) }
     };
 
-    let actions = widths[1];
-    let kinds = first.place("action_kind");
+    let known = |name: &str| column(name).expect("every decision has it");
     let mut mask = vec![0u8; count * actions];
-    for (index, item) in items.iter().enumerate() {
-        let offered = item.at(kinds).shape[0];
-        mask[index * actions..index * actions + offered].fill(1);
+    for (index, offered) in items.of(known("action_kind")) {
+        mask[index * actions..index * actions + offered.shape[0]].fill(1);
     }
     let mut arrays = vec![
-        ("state_lengths".to_owned(), single("state_length")),
-        ("history_lengths".to_owned(), single("history_length")),
+        ("state_lengths".to_owned(), single(known("state_length"))),
+        ("history_lengths".to_owned(), single(known("history_length"))),
         ("action_mask".to_owned(), Array { shape: vec![count, actions], data: Data::Bool(mask) }),
-        ("phase".to_owned(), single("phase")),
-        ("decision_kind".to_owned(), single("decision_kind")),
-        ("decision_hint".to_owned(), single("decision_hint")),
-        ("scalars".to_owned(), stacked(first.place("scalars"))),
+        ("phase".to_owned(), single(known("phase"))),
+        ("decision_kind".to_owned(), single(known("decision_kind"))),
+        ("decision_hint".to_owned(), single(known("decision_hint"))),
+        ("scalars".to_owned(), stacked(known("scalars"))),
     ];
-    for (place, (name, _)) in first.arrays.iter().enumerate() {
-        if arrays.iter().any(|(key, _)| key == name) || name == "state_length" || name == "history_length" {
+    for column in &columns {
+        let length = LENGTHS.iter().find(|(length, _)| *length == column.name);
+        let name = length.map_or(column.name, |(_, name)| name);
+        if arrays.iter().any(|(key, _)| key == name) {
             continue;
         }
-        let array = if name.starts_with("context_") {
-            stacked(place)
+        let array = if length.is_some() {
+            single(column)
+        } else if name.starts_with("context_") || name == "told_scalars" {
+            stacked(column)
         } else if name.starts_with("action_member_") {
-            padded_members(place)
+            padded_members(column)
         } else {
             let list = LISTS
                 .iter()
-                .position(|list| name == list || name.strip_prefix(list).is_some_and(|rest| rest.starts_with('_')))
+                .position(|(list, _)| name.strip_prefix(list).is_some_and(|rest| rest.starts_with('_')))
                 .ok_or_else(|| format!("{name} belongs to no list of the input"))?;
-            padded(place, widths[list])
+            padded(column, widths[list])
         };
-        arrays.push((name.clone(), array));
+        arrays.push((name.to_owned(), array));
     }
     Ok(Batch { arrays })
 }

@@ -10,7 +10,9 @@
 //! Locations, positions, phases, hints and the kinds of a decision and of a
 //! choice are small numbers here.  Which number stands for what is said
 //! where a view is made (`ygo_model_seat::view`); nothing in this crate
-//! reads them, they are what the policy's embeddings are indexed by.
+//! reads them, they are what the policy's embeddings are indexed by.  What
+//! [`Told`] numbers is named here, in [`came`], [`note`] and [`declares`]:
+//! an array is made of it.
 
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +122,159 @@ pub struct Question {
     pub subject: u32,
 }
 
+/// How a card came to lie on the field as it does ([`Facts::came`]).
+pub mod came {
+    /// Otherwise: activated onto the field, given, or turned face-up by an
+    /// attack or an effect.
+    pub const OTHERWISE: u8 = 0;
+    /// Set there, or turned face-down.
+    pub const SET: u8 = 1;
+    pub const NORMAL_SUMMONED: u8 = 2;
+    pub const SPECIAL_SUMMONED: u8 = 3;
+    pub const FLIP_SUMMONED: u8 = 4;
+}
+
+/// What a [`Note`] is.
+pub mod note {
+    /// An effect or a card activated this turn.
+    pub const ACTIVATED: u8 = 1;
+    /// Words shown on a player while an effect is on them.
+    pub const ON_A_PLAYER: u8 = 2;
+    /// Words shown on a card.
+    pub const ON_A_CARD: u8 = 3;
+    /// The turns counted on a card, and the card, the race, the attribute
+    /// and the number named for one.
+    pub const TURNS: u8 = 4;
+    pub const CARD: u8 = 5;
+    pub const RACE: u8 = 6;
+    pub const ATTRIBUTE: u8 = 7;
+    pub const NUMBER: u8 = 8;
+    /// What a player chose or declared this turn.
+    pub const CHOSE: u8 = 9;
+    pub const DECLARED_RACE: u8 = 10;
+    pub const DECLARED_ATTRIBUTE: u8 = 11;
+    pub const DECLARED_CARD: u8 = 12;
+    pub const DECLARED_NUMBER: u8 = 13;
+    /// A die a player rolled this turn.
+    pub const ROLLED: u8 = 14;
+}
+
+/// What the answers of an announcement declare ([`Told::declares`]).
+pub mod declares {
+    pub const NOTHING: u8 = 0;
+    pub const RACE: u8 = 1;
+    pub const ATTRIBUTE: u8 = 2;
+    pub const NUMBER: u8 = 3;
+}
+
+/// What a player can tell of a card beyond what lies on the table: what was
+/// done to it, and by it, since it came to lie there.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    /// Turns since it came to lie there: 0 in the turn it came, -1 where it
+    /// cannot be told, as of a card of a hand shuffled since.
+    pub turns: i32,
+    /// How it came, on the field, or was Summoned there since ([`came`]).
+    pub came: u8,
+    /// It was Summoned this turn, so: as it came, or where it lay, Flip
+    /// Summoned or a Gemini monster once more.
+    pub summoned: bool,
+    /// Its battle position was changed this turn.
+    pub turned: bool,
+    /// Its effects are negated, as the engine's status of it tells.
+    pub negated: bool,
+    /// The monster it lies under, or the card it is equipped to or its
+    /// effect holds to: a place in [`View::cards`], or -1.
+    pub holds: i32,
+    /// Effects of it activated this turn, where it lies.
+    pub used: u32,
+    /// It belongs to the player who does not control it.
+    pub foreign: bool,
+    /// A card of the seat's own that the other player does not see where it
+    /// lies, but was shown and can still tell.
+    pub seen: bool,
+    /// Words shown on it.
+    pub words: u32,
+    /// Turns counted on it.
+    pub count: u32,
+    /// Its type, attribute and race as they are now, where the table tells
+    /// them: a type of 0 where it does not.
+    pub kind: u32,
+    pub attribute: u32,
+    pub race: u64,
+}
+
+impl Default for Facts {
+    /// A card nothing was done to, holding to none.
+    fn default() -> Self {
+        Facts {
+            turns: -1,
+            came: came::OTHERWISE,
+            summoned: false,
+            turned: false,
+            negated: false,
+            holds: -1,
+            used: 0,
+            foreign: false,
+            seen: false,
+            words: 0,
+            count: 0,
+            kind: 0,
+            attribute: 0,
+            race: 0,
+        }
+    }
+}
+
+/// Something a player keeps in mind: an effect activated this turn, words
+/// or a number put on a card or a player, a declaration, a roll.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    /// What it is ([`note`]).
+    pub kind: u8,
+    /// Whose it is: of the player who activated, declared or rolled, of the
+    /// one the words are on, or of the one who controls the card they are on.
+    pub controller: u8,
+    /// The card activated, the card whose words they are or that was named;
+    /// 0 when there is none.
+    pub code: u32,
+    /// Where the card activated, or the one the words are on, lies now, as a
+    /// view numbers locations; 0 when it cannot be told.
+    pub location: u8,
+    /// The engine's description of the effect, the words or the option.
+    pub description: u64,
+    /// A race or an attribute by its bit, a number, a count, a roll.
+    pub value: u64,
+    /// An activation on the current chain: its link, counted from the last,
+    /// which is 1.  0 once it is off the chain.
+    pub link: u32,
+    /// The activation or its effect was negated.
+    pub negated: bool,
+}
+
+/// What a player can tell of a duel and its question beyond the rest of the
+/// view.  A network is shown it only where it was trained on it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    /// Of each of [`View::cards`], in their order.  The cards under the
+    /// monsters are among those, after the others.
+    pub cards: Vec<Facts>,
+    /// The description of the effect of each link of [`View::chain`].
+    pub links: Vec<u64>,
+    /// Oldest first, the activations last.
+    pub notes: Vec<Note>,
+    /// Effects activated this turn, by the seat and by the other player.
+    pub activated: [u32; 2],
+    /// The words the question is asked in, where they are a card's.
+    pub words: u64,
+    /// What a sum is to come to, and whether it must be met exactly: 0 for
+    /// any other question.
+    pub sum: i64,
+    pub exact: bool,
+    /// What the answers of an announcement declare ([`declares`]).
+    pub declares: u8,
+}
+
 /// One decision of a seat.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct View {
@@ -169,4 +324,7 @@ pub struct View {
     pub chosen: Option<usize>,
     /// The seat's own earlier answers, oldest first.
     pub history: Vec<Past>,
+    /// What else a player can tell, for a network trained on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<Told>,
 }

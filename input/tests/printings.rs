@@ -178,6 +178,7 @@ fn view() -> View {
         pilot: None,
         chosen: None,
         history: vec![Past { kind: 1, code: TOMATO_ARTWORK, location: 2, description: 0 }],
+        told: None,
     }
 }
 

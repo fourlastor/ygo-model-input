@@ -6,14 +6,14 @@
 //! protocol: the same code, so that a network is shown there what it was
 //! shown when it was trained, and is offered the same answers.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
 use ygo_policies::model::{Choice, ChoiceKind, Decision, DecisionKind, Location, Member, Observation};
 
-use crate::Options;
+use crate::digest::digest;
 use crate::view::{self, Past, View};
+use crate::Options;
 
 /// What a step is to a network.
 pub struct Standing {
@@ -50,6 +50,8 @@ pub struct Trail {
     turn: u32,
     /// The position of the decision being answered, until it is answered.
     position: Option<u64>,
+    /// The zones the seat has drawn (see [`Trail::zone`]).
+    drawn: u32,
 }
 
 impl Default for Trail {
@@ -62,6 +64,7 @@ impl Default for Trail {
             given: HashMap::new(),
             turn: 0,
             position: None,
+            drawn: 0,
         }
     }
 }
@@ -74,16 +77,6 @@ fn negated(observation: &Observation, choice: &Choice) -> bool {
             member.at.location == Location::MonsterZone
                 && observation.cards.iter().any(|card| card.at == member.at && card.negated)
         })
-}
-
-/// Where a seat stands: what it is shown of the duel and the question it is
-/// asked, but not its own earlier answers nor what happened since it last
-/// answered.
-fn position(observation: &Observation, decision: &Decision) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    format!("{observation:?}").hash(&mut hasher);
-    format!("{decision:?}").hash(&mut hasher);
-    hasher.finish()
 }
 
 impl Trail {
@@ -158,7 +151,9 @@ impl Trail {
         if !matches!(decision.kind, DecisionKind::Chain { forced: true, .. }) {
             keep(&|index: &usize| !negated(observation, &decision.choices[*index]));
         }
-        let here = position(observation, decision);
+        // Where the seat stands: what it is shown and asked, but not its own
+        // earlier answers nor what happened since it last answered.
+        let here = digest(observation, decision).finish();
         self.position = Some(here);
         if let Some(given) = self.given.get(&here) {
             keep(&|index: &usize| !given.contains(index) || matches!(decision.choices[*index].kind, ChoiceKind::Pass));
@@ -176,6 +171,21 @@ impl Trail {
         if let Some(here) = self.position.take() {
             self.given.entry(here).or_default().push(choice);
         }
+    }
+
+    /// The zones a card goes to, for a seat no pilot places the cards of: one
+    /// of the answers of `decision`, each as likely as the others.  No card
+    /// of the decks played cares which zone it is in, so a network is not
+    /// asked; and the first free one would crowd one side of the field.
+    ///
+    /// It is drawn from what the seat is shown and asked, so that it differs
+    /// from duel to duel and a duel played again, in the trainer or at a
+    /// table, places its cards as it did.
+    pub fn zone(&mut self, observation: &Observation, decision: &Decision) -> usize {
+        self.drawn += 1;
+        let mut drawn = digest(observation, decision);
+        self.drawn.hash(&mut drawn);
+        (drawn.finish() % decision.choices.len().max(1) as u64) as usize
     }
 
     /// Keep a real decision's answer in the seat's history, of which the
@@ -373,6 +383,35 @@ mod tests {
         // Its effects no longer negated, it is offered again.
         here.cards[0].negated = false;
         assert_eq!(trail.offered(&here, &decision, &options).open, vec![0, 1, 2]);
+    }
+
+    /// A card to place, in any of five zones.
+    fn placement() -> Decision {
+        let choice = Choice { kind: ChoiceKind::Place, card: None, members: vec![], description: 0, place: None };
+        Decision { kind: DecisionKind::Place, choices: vec![choice; 5], ..main_phase() }
+    }
+
+    #[test]
+    fn a_seat_draws_its_zones_alike_and_the_same_again() {
+        let decision = placement();
+        let draw = |duels: std::ops::Range<i32>| {
+            let mut drawn = Vec::new();
+            for life in duels {
+                let mut trail = Trail::default();
+                let here = observation(3, life);
+                drawn.extend((0..4).map(|_| trail.zone(&here, &decision)));
+            }
+            drawn
+        };
+        let drawn = draw(0..25_000);
+        assert_eq!(drawn[..1_000], draw(0..250));
+        // Each of the five about as often, and the next after each as well.
+        for zone in 0..5 {
+            let times = drawn.iter().filter(|other| **other == zone).count();
+            assert!((19_500..20_500).contains(&times), "zone {zone}: {times} of 100,000");
+            let followed = drawn.windows(2).filter(|pair| pair[0] == zone && pair[1] == zone).count();
+            assert!((3_750..4_250).contains(&followed), "zone {zone} twice: {followed} of 20,000");
+        }
     }
 
     #[test]

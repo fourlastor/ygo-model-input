@@ -90,7 +90,13 @@ fn bit_index(value: i64, maximum: i64) -> i64 {
     bit_length.min(maximum - 1)
 }
 
-fn row(kind: i64, attack: i64, defense: i64, level: i64, race: i64, attribute: i64, setcode: i64) -> Printed {
+/// The columns of [`NUMERIC`] that tell a card's kind, after its ATK and DEF.
+pub(crate) const KIND_FLAGS: std::ops::Range<usize> = 2..NUMERIC;
+/// The columns of [`CATEGORIES`] that tell what a card is: its kind, its
+/// attribute and its race.
+pub(crate) const KIND: std::ops::Range<usize> = 0..3;
+
+pub(crate) fn row(kind: i64, attack: i64, defense: i64, level: i64, race: i64, attribute: i64, setcode: i64) -> Printed {
     let (monster, spell, trap) = (kind & MONSTER != 0, kind & SPELL != 0, kind & TRAP != 0);
     let packed = setcode as u64;
     let set = |slot: u32| ((packed >> (16 * slot)) & 0x0fff) as i64;
