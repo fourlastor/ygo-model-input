@@ -267,12 +267,13 @@ impl Account {
                     self.let_go(card);
                     self.words.retain(|(on, _)| *on != card);
                     self.counts.retain(|(on, ..)| *on != card);
-                    let on_field = to.location == location::MZONE || to.location == location::SZONE;
-                    let set = on_field && to.position & position::FACEDOWN != 0;
                     let known = *self.known(card);
                     *self.known(card) = Known {
                         since: Some(self.turn),
-                        came: if set { came::SET } else { came::OTHERWISE },
+                        // One that is Set is said to be, next. An effect may
+                        // put a card face-down too (a monster Thousand-Eyes
+                        // Restrict takes, one that comes back so): it is not.
+                        came: came::OTHERWISE,
                         // A card comes from its owner's Deck, and a token is
                         // the player's whose effect makes it.
                         owner: match from.location {
