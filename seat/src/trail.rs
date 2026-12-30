@@ -196,6 +196,19 @@ impl Trail {
             self.history.pop_front();
         }
     }
+
+    /// Keep of the trail only what the other player could tell of it: the
+    /// commands they saw given, each of a card they saw.  Which card was Set
+    /// or chosen, what was declined and at which windows the seat was asked at
+    /// all are its own to know, and so are the positions it stood at.  For a
+    /// duel played on from what the other player knows.
+    pub fn keep_what_was_seen(&mut self) {
+        use ChoiceKind::*;
+        let seen = [NormalSummon, SpecialSummon, ChangePosition, Activate, Attack, EnterBattle, EnterMain2, EndTurn].map(view::choice_kind);
+        self.history.retain(|past| seen.contains(&past.kind));
+        self.given.clear();
+        self.position = None;
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +249,25 @@ pub(crate) mod tests {
             subject: None,
             choices: vec![choice(ChoiceKind::Activate), choice(ChoiceKind::SetSpellTrap), choice(ChoiceKind::EndTurn)],
         }
+    }
+
+    #[test]
+    fn the_other_player_saw_the_commands_and_nothing_of_a_card_set() {
+        let options = Options::default();
+        let mut trail = Trail::default();
+        let here = observation(3, 8000);
+        let decision = main_phase();
+        let pass = Choice { kind: ChoiceKind::Pass, ..decision.choices[0].clone() };
+        for choice in [&decision.choices[0], &decision.choices[1], &pass, &decision.choices[2]] {
+            trail.remember(choice, options.history);
+        }
+        trail.offered(&here, &decision, &options);
+        trail.note(&decision, 0);
+        trail.keep_what_was_seen();
+        let kinds: Vec<u8> = trail.history.iter().map(|past| past.kind).collect();
+        assert_eq!(kinds, [ChoiceKind::Activate, ChoiceKind::EndTurn].map(view::choice_kind));
+        // Nor is it kept from a command by what it did before.
+        assert_eq!(trail.offered(&here, &decision, &options).open, vec![0, 1, 2]);
     }
 
     #[test]
